@@ -1,6 +1,10 @@
 use chrono::Local;
 use serde::Deserialize;
-use std::{env, fs, path::Path, process::Command};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 const TEMPLATE_CONTENT: &str = include_str!("../ch-letter-template.typ");
 
@@ -54,6 +58,13 @@ fn main() {
             new_letter(&subject, profile);
         }
         "build" => build_all(),
+        "preview" => {
+            if args.len() < 3 {
+                eprintln!("Usage: briefli preview <letter>");
+                std::process::exit(1);
+            }
+            preview_letter(&args[2..].join(" "));
+        }
         "list" => list_letters(),
         "init" => init_directory(),
         "help" | "--help" | "-h" => print_help(),
@@ -91,6 +102,7 @@ USAGE:
 COMMANDS:
     new [flags] <subject>   Create a new letter (YYYY-MM-DD Subject.typ)
     build                   Compile all .typ files to PDF
+    preview <letter>        Compile a letter to a temporary PDF and open it
     list                    List all letters
     init                    Initialize a new letters directory
     help                    Show this help
@@ -104,6 +116,7 @@ EXAMPLES:
     briefli new "Kündigung Mietvertrag"
     briefli new -w "Projektanfrage"
     briefli build
+    briefli preview "2024-01-15 Kündigung Mietvertrag"
 "#
     );
 }
@@ -355,6 +368,64 @@ fn build_all() {
     }
 }
 
+/// Compiles a single letter into a temporary PDF and opens it in the
+/// platform's PDF viewer (Preview on macOS), without touching the letters
+/// directory. Accepts the file name with or without the .typ extension.
+fn preview_letter(name: &str) {
+    let path = [name.to_string(), format!("{}.typ", name)]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|p| p.is_file() && p.extension().is_some_and(|e| e == "typ"));
+    let Some(path) = path else {
+        eprintln!("Error: letter not found: {}", name);
+        eprintln!("Run 'briefli list' to see all letters");
+        std::process::exit(1);
+    };
+
+    let out_dir = env::temp_dir().join("briefli-preview");
+    if let Err(e) = fs::create_dir_all(&out_dir) {
+        eprintln!("Error: cannot create {}: {}", out_dir.display(), e);
+        std::process::exit(1);
+    }
+    let stem = path.file_stem().unwrap_or_default();
+    let pdf = out_dir.join(stem).with_extension("pdf");
+
+    match Command::new("typst")
+        .arg("compile")
+        .arg(&path)
+        .arg(&pdf)
+        .status()
+    {
+        Ok(s) if s.success() => {}
+        Ok(_) => std::process::exit(1), // typst already printed the error
+        Err(e) => {
+            eprintln!("Failed to run typst: {}", e);
+            eprintln!("Make sure typst is installed and in your PATH");
+            std::process::exit(1);
+        }
+    }
+
+    let mut viewer = if cfg!(target_os = "macos") {
+        let mut c = Command::new("open");
+        c.args(["-a", "Preview"]);
+        c
+    } else if cfg!(target_os = "windows") {
+        let mut c = Command::new("cmd");
+        c.args(["/C", "start", ""]);
+        c
+    } else {
+        Command::new("xdg-open")
+    };
+    match viewer.arg(&pdf).status() {
+        Ok(s) if s.success() => println!("Opened preview: {}", pdf.display()),
+        _ => {
+            eprintln!("Could not open a PDF viewer. The preview is at:");
+            eprintln!("  {}", pdf.display());
+            std::process::exit(1);
+        }
+    }
+}
+
 fn compile_typ(path: &str) {
     print!("Compiling {}... ", path);
 
@@ -416,7 +487,10 @@ mod tests {
 
     #[test]
     fn sanitizes_file_names() {
-        assert_eq!(sanitize_filename("Kündigung Mietvertrag"), "Kündigung Mietvertrag");
+        assert_eq!(
+            sanitize_filename("Kündigung Mietvertrag"),
+            "Kündigung Mietvertrag"
+        );
         assert_eq!(sanitize_filename("Offerte 3/2026"), "Offerte 3-2026");
         assert_eq!(sanitize_filename(r#"a\b:c*d?"e"<f>|g"#), "a-b-c-d--e--f--g");
         assert_eq!(sanitize_filename("Zeile\nzwei"), "Zeile-zwei");

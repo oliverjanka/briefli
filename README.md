@@ -79,6 +79,7 @@ briefli new -w <subject>        # Create letter with work address
 briefli new --work <subject>    # Same as above
 
 briefli build                   # Compile all .typ files to PDF
+briefli preview <letter>        # Build a temporary PDF and open it (Preview on macOS)
 briefli list                    # List all letters and their status
 briefli init                    # Initialize a new letters directory
 briefli help                    # Show help
