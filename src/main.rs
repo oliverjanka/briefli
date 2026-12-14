@@ -172,7 +172,48 @@ address = "Company AG, Street 456, 8001 Zürich"
     );
 }
 
+/// Escapes a value for use inside a Typst string literal ("...").
+fn typst_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Makes a subject safe to use as part of a file name on all platforms:
+/// path separators, characters Windows forbids and control characters become
+/// "-", and trailing spaces and dots (also rejected by Windows) are removed.
+fn sanitize_filename(s: &str) -> String {
+    let replaced: String = s
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
+            c if c.is_control() => '-',
+            c => c,
+        })
+        .collect();
+    replaced
+        .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
+        .trim_start()
+        .to_string()
+}
+
 fn new_letter(name: &str, profile: Profile) {
+    let file_subject = sanitize_filename(name);
+    if file_subject.is_empty() {
+        eprintln!("Error: subject must not be empty");
+        eprintln!("Usage: briefli new [-w|--work] <subject>");
+        std::process::exit(1);
+    }
+
     // Check if template exists
     if !Path::new("ch-letter-template.typ").exists() {
         eprintln!("Error: ch-letter-template.typ not found");
@@ -183,7 +224,7 @@ fn new_letter(name: &str, profile: Profile) {
     let defaults = load_defaults();
     let date = Local::now().format("%Y-%m-%d").to_string();
     let display_date = Local::now().format("%d.%m.%Y").to_string();
-    let filename = format!("{} {}.typ", date, name);
+    let filename = format!("{} {}.typ", date, file_subject);
 
     if Path::new(&filename).exists() {
         eprintln!("Error: {} already exists", filename);
@@ -211,13 +252,13 @@ fn new_letter(name: &str, profile: Profile) {
     let sender_block = if let Some(s) = &sender {
         let mut parts = vec![];
         if let Some(name) = &s.name {
-            parts.push(format!("    name: \"{}\",", name));
+            parts.push(format!("    name: \"{}\",", typst_escape(name)));
         }
         if let Some(addr) = &s.address {
-            parts.push(format!("    address: \"{}\",", addr));
+            parts.push(format!("    address: \"{}\",", typst_escape(addr)));
         }
         if let Some(extra) = &s.extra {
-            parts.push(format!("    extra: \"{}\",", extra));
+            parts.push(format!("    extra: \"{}\",", typst_escape(extra)));
         }
         if parts.is_empty() {
             String::new()
@@ -258,12 +299,12 @@ Freundliche Grüsse
 #v(1.5cm)
 {sender_name}
 "#,
-        lang = lang,
+        lang = typst_escape(&lang),
         sender_block = sender_block,
-        location = location,
+        location = typst_escape(&location),
         display_date = display_date,
-        subject = name,
-        address_position = address_position,
+        subject = typst_escape(name),
+        address_position = typst_escape(&address_position),
         sender_name = sender_name,
     );
 
@@ -367,4 +408,28 @@ fn list_letters() {
         println!("  {} {}", status, letter.replace(".typ", ""));
     }
     println!("\n  ✓ = PDF exists  ○ = needs build");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{sanitize_filename, typst_escape};
+
+    #[test]
+    fn sanitizes_file_names() {
+        assert_eq!(sanitize_filename("Kündigung Mietvertrag"), "Kündigung Mietvertrag");
+        assert_eq!(sanitize_filename("Offerte 3/2026"), "Offerte 3-2026");
+        assert_eq!(sanitize_filename(r#"a\b:c*d?"e"<f>|g"#), "a-b-c-d--e--f--g");
+        assert_eq!(sanitize_filename("Zeile\nzwei"), "Zeile-zwei");
+        assert_eq!(sanitize_filename("  Betreff. . "), "Betreff");
+        assert_eq!(sanitize_filename(" ... "), "");
+        assert_eq!(sanitize_filename(""), "");
+    }
+
+    #[test]
+    fn escapes_typst_string_specials() {
+        assert_eq!(typst_escape("Zürich"), "Zürich");
+        assert_eq!(typst_escape(r#"Offerte "X""#), r#"Offerte \"X\""#);
+        assert_eq!(typst_escape(r"C:\temp"), r"C:\\temp");
+        assert_eq!(typst_escape("a\nb"), r"a\nb");
+    }
 }
